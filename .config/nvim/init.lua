@@ -84,6 +84,21 @@ I hope you enjoy your Neovim journey,
 P.S. You can delete this when you're done too. It's your config now! :)
 --]]
 
+-- Guard: this config uses Neovim 0.11+ APIs (vim.lsp.config / vim.lsp.enable).
+-- Older binaries produce a confusing cascade of plugin errors instead of one
+-- clear message, so fail loudly and stop here.
+if vim.fn.has 'nvim-0.11' == 0 then
+  local v = vim.version()
+  local msg = ('This config requires Neovim 0.11+, but this is v%d.%d.%d (%s).\nRun a newer binary, e.g. /home/simani/.local/bin/nvim'):format(
+    v.major,
+    v.minor,
+    v.patch,
+    vim.v.progpath
+  )
+  vim.api.nvim_echo({ { msg, 'ErrorMsg' } }, true, {})
+  return
+end
+
 -- Set <space> as the leader key
 -- See `:help mapleader`
 --  NOTE: Must happen before plugins are loaded (otherwise wrong leader will be used)
@@ -100,9 +115,8 @@ vim.g.have_nerd_font = true
 
 -- Make line numbers default
 vim.o.number = true
--- You can also add relative line numbers, to help with jumping.
---  Experiment for yourself to see if you like it!
--- vim.o.relativenumber = true
+-- Relative line numbers for easy jumping (e.g. 5j, 12k)
+vim.o.relativenumber = true
 
 -- Enable mouse mode, can be useful for resizing splits for example!
 vim.o.mouse = 'a'
@@ -233,10 +247,6 @@ vim.api.nvim_create_autocmd('TextYankPost', {
     vim.hl.on_yank()
   end,
 })
-
-vim.cmd [[
-  set number
-  set relativenumber]]
 
 -- [[ Install `lazy.nvim` plugin manager ]]
 --    See `:help lazy.nvim.txt` or https://github.com/folke/lazy.nvim for more info
@@ -441,6 +451,8 @@ require('lazy').setup({
     dependencies = {
       'nvim-lua/plenary.nvim',
       'MunifTanjim/nui.nvim',
+      -- Required since avante commit a70bdaa ("feat: introduce mega.cmdparse").
+      { 'ColinKennedy/mega.cmdparse', dependencies = { 'ColinKennedy/mega.logging' } },
       --- The below dependencies are optional,
       'nvim-mini/mini.pick', -- for file_selector provider mini.pick
       'nvim-telescope/telescope.nvim', -- for file_selector provider telescope
@@ -658,12 +670,12 @@ require('lazy').setup({
     -- Main LSP Configuration
     'neovim/nvim-lspconfig',
     dependencies = {
-      -- Automatically install LSPs and related tools to stdpath for Neovim
-      -- Mason must be loaded before its dependents so we need to set it up here.
-      -- NOTE: `opts = {}` is the same as calling `require('mason').setup({})`
-      { 'mason-org/mason.nvim', opts = {} },
-      'mason-org/mason-lspconfig.nvim',
-      'WhoIsSethDaniel/mason-tool-installer.nvim',
+      -- NOTE: Mason was removed. mason.nvim v2.3.1 is incompatible with Neovim
+      -- 0.12 (E5560 in mason-core/fs.lua: vimL function called in a libuv
+      -- callback), so its registry never downloads and no package can install.
+      -- Servers are now enabled natively via vim.lsp.config/vim.lsp.enable
+      -- using the `lsp/` definitions that ship with nvim-lspconfig.
+      -- Install server binaries with your OS package manager.
 
       -- Useful status updates for LSP.
       { 'j-hui/fidget.nvim', opts = {} },
@@ -692,7 +704,7 @@ require('lazy').setup({
       --  - and more!
       --
       -- Thus, Language Servers are external tools that must be installed separately from
-      -- Neovim. This is where `mason` and related plugins come into play.
+      -- Neovim. Install them with your OS package manager and make sure they are on PATH.
       --
       -- If you're wondering about lsp vs treesitter, you can check out the wonderfully
       -- and elegantly composed help section, `:help lsp-vs-treesitter`
@@ -853,7 +865,10 @@ require('lazy').setup({
         clangd = {},
         -- gopls = {},
         -- pyright = {},
-        rust_analyzer = {},
+        -- The rust-analyzer binary is installed in ~/.local/bin, but there is no
+        -- Rust toolchain (rustc/cargo) on this machine yet, so it is left off.
+        -- Uncomment once you install Rust.
+        -- rust_analyzer = {},
         -- ... etc. See `:help lspconfig-all` for a list of all the pre-configured LSPs
         --
         -- Some languages (like typescript) have entire language plugins that can be useful:
@@ -879,39 +894,26 @@ require('lazy').setup({
         },
       }
 
-      -- Ensure the servers and tools above are installed
+      -- Enable the servers listed above using Neovim's built-in LSP config.
       --
-      -- To check the current status of installed tools and/or manually install
-      -- other tools, you can run
-      --    :Mason
+      -- nvim-lspconfig ships a `lsp/<name>.lua` definition for each server on
+      -- the runtimepath; `vim.lsp.enable` picks those up automatically, so the
+      -- `servers` table above only needs to carry our overrides.
       --
-      -- You can press `g?` for help in this menu.
-      --
-      -- `mason` had to be setup earlier: to configure its options see the
-      -- `dependencies` table for `nvim-lspconfig` above.
-      --
-      -- You can add other tools here that you want Mason to install
-      -- for you, so that they are available from within Neovim.
-      local ensure_installed = vim.tbl_keys(servers or {})
-      vim.list_extend(ensure_installed, {
-        'stylua', -- Used to format Lua code
-      })
-      require('mason-tool-installer').setup { ensure_installed = ensure_installed }
+      -- Server binaries are NOT installed for you. Install them with your OS
+      -- package manager (e.g. `rustup component add rust-analyzer`), then run
+      -- `:checkhealth vim.lsp` to confirm they are detected.
 
-      require('mason-lspconfig').setup {
-        ensure_installed = {}, -- explicitly set to an empty table (Kickstart populates installs via mason-tool-installer)
-        automatic_installation = false,
-        handlers = {
-          function(server_name)
-            local server = servers[server_name] or {}
-            -- This handles overriding only values explicitly passed
-            -- by the server configuration above. Useful when disabling
-            -- certain features of an LSP (for example, turning off formatting for ts_ls)
-            server.capabilities = vim.tbl_deep_extend('force', {}, capabilities, server.capabilities or {})
-            require('lspconfig')[server_name].setup(server)
-          end,
-        },
-      }
+      -- Broadcast the blink.cmp capabilities to every server.
+      vim.lsp.config('*', { capabilities = capabilities })
+
+      -- Apply per-server overrides, then enable them all.
+      for server_name, server_opts in pairs(servers) do
+        if next(server_opts) ~= nil then
+          vim.lsp.config(server_name, server_opts)
+        end
+      end
+      vim.lsp.enable(vim.tbl_keys(servers))
     end,
   },
 
@@ -1130,6 +1132,7 @@ require('lazy').setup({
   },
   {
     'nvim-treesitter/nvim-treesitter-textobjects',
+    branch = 'master',
     dependencies = { 'nvim-treesitter/nvim-treesitter' },
     config = function()
       require('nvim-treesitter.configs').setup {
@@ -1169,6 +1172,7 @@ require('lazy').setup({
   },
   { -- Highlight, edit, and navigate code
     'nvim-treesitter/nvim-treesitter',
+    branch = 'master',
     build = ':TSUpdate',
     main = 'nvim-treesitter.configs', -- Sets main module to use for opts
     -- [[ Configure Treesitter ]] See `:help nvim-treesitter`
